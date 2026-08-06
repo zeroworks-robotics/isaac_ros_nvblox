@@ -114,7 +114,7 @@ void PointcloudConverter::writeLidarPointcloudToFile(
 }
 
 __global__ void depthImageFromPointcloudKernel(
-    const Vector3f* pointcloud,          // NOLINT
+    const char* pointcloud,              // NOLINT
     const Lidar lidar,                   // NOLINT
     const int num_bytes_between_points,  // NOLINT
     const int num_points,                // NOLINT
@@ -125,8 +125,12 @@ __global__ void depthImageFromPointcloudKernel(
     return;
   }
 
-  // Read a point from global memory
-  const Vector3f point = pointcloud[idx];
+  // Read a point from global memory, honouring the point stride. The caller
+  // points us at the x field of point 0, and guarantees x/y/z are contiguous
+  // and 4-byte aligned.
+  const float* point_ptr = reinterpret_cast<const float*>(
+      pointcloud + static_cast<size_t>(idx) * num_bytes_between_points);
+  const Vector3f point(point_ptr[0], point_ptr[1], point_ptr[2]);
 
   if (isnan(point.x()) || isnan(point.y()) || isnan(point.z())) {
     return;
@@ -166,34 +170,71 @@ void PointcloudConverter::depthImageFromPointcloudGPU(
 
   // Get a pointer to the pointcloud
   sensor_msgs::PointCloud2ConstIterator<float> iter_xyz(*pointcloud, "x");
-  const float* pointcloud_data_ptr = &(*iter_xyz);
   const int num_bytes_between_points = pointcloud->point_step;
   const int num_points = pointcloud->width * pointcloud->height;
 
-  // Expand buffers where required
-  if (static_cast<size_t>(lidar.numel()) > lidar_pointcloud_host_.capacity()) {
-    const int new_size = static_cast<int>(lidar.numel());
-    lidar_pointcloud_host_.reserveAsync(new_size, *cuda_stream_);
-    lidar_pointcloud_device_.reserveAsync(new_size, *cuda_stream_);
-    cuda_stream_->synchronize();
-  }
+  // Byte offset of the x field of point 0 within the message buffer.
+  const size_t x_byte_offset =
+      reinterpret_cast<const uint8_t*>(&(*iter_xyz)) - pointcloud->data.data();
 
-  // Copy the pointcloud into pinned host memory
-  lidar_pointcloud_host_.clearNoDeallocate();
-  for (; iter_xyz != iter_xyz.end(); ++iter_xyz) {
-    lidar_pointcloud_host_.push_back(
-        Vector3f(iter_xyz[0], iter_xyz[1], iter_xyz[2]));
+  // Can the kernel read x/y/z straight out of the message buffer? It needs
+  // x, y, z contiguous, 4-byte aligned, and wholly inside one point stride.
+  int x_off = -1, y_off = -1, z_off = -1;
+  for (const auto& field : pointcloud->fields) {
+    if (field.name == "x") {x_off = static_cast<int>(field.offset);}
+    if (field.name == "y") {y_off = static_cast<int>(field.offset);}
+    if (field.name == "z") {z_off = static_cast<int>(field.offset);}
   }
-  // Copy the pointcloud to the GPU
-  lidar_pointcloud_device_.copyFromAsync(lidar_pointcloud_host_, *cuda_stream_);
+  const bool can_read_in_place =
+      (x_off >= 0) && (y_off == x_off + 4) && (z_off == x_off + 8) &&
+      (num_bytes_between_points % static_cast<int>(sizeof(float)) == 0) &&
+      (x_byte_offset % sizeof(float) == 0) &&
+      (x_off + 3 * static_cast<int>(sizeof(float)) <= num_bytes_between_points);
 
-  // Convert to an image on the GPU
   constexpr int num_threads_per_block = 256;  // because why not
-  const int num_thread_blocks = lidar.numel() / num_threads_per_block + 1;
-  depthImageFromPointcloudKernel<<<num_thread_blocks, num_threads_per_block, 0,
-                                   *cuda_stream_>>>(
-      lidar_pointcloud_device_.data(), lidar, num_bytes_between_points,
-      lidar.numel(), depth_image_ptr->dataPtr());
+  const int num_thread_blocks = num_points / num_threads_per_block + 1;
+
+  if (can_read_in_place) {
+    // Fast path: upload the message buffer verbatim in a single copy and let
+    // the kernel apply point_step. Repacking the points into a tightly packed
+    // buffer on the CPU first costs microseconds per point, which on a dense
+    // scan dwarfs the integration it feeds.
+    const size_t num_bytes = pointcloud->data.size();
+    if (num_bytes > lidar_pointcloud_raw_device_.capacity()) {
+      lidar_pointcloud_raw_device_.reserveAsync(num_bytes, *cuda_stream_);
+      cuda_stream_->synchronize();
+    }
+    lidar_pointcloud_raw_device_.resizeAsync(num_bytes, *cuda_stream_);
+    lidar_pointcloud_raw_device_.copyFromAsync(
+        reinterpret_cast<const char*>(pointcloud->data.data()), num_bytes,
+        *cuda_stream_);
+
+    depthImageFromPointcloudKernel<<<num_thread_blocks, num_threads_per_block,
+                                     0, *cuda_stream_>>>(
+        lidar_pointcloud_raw_device_.data() + x_byte_offset, lidar,
+        num_bytes_between_points, num_points, depth_image_ptr->dataPtr());
+  } else {
+    // Fallback for layouts the kernel cannot read directly: repack on the CPU
+    // into a tightly packed Vector3f buffer (stride == sizeof(Vector3f)).
+    if (static_cast<size_t>(num_points) > lidar_pointcloud_host_.capacity()) {
+      lidar_pointcloud_host_.reserveAsync(num_points, *cuda_stream_);
+      lidar_pointcloud_device_.reserveAsync(num_points, *cuda_stream_);
+      cuda_stream_->synchronize();
+    }
+    lidar_pointcloud_host_.clearNoDeallocate();
+    for (; iter_xyz != iter_xyz.end(); ++iter_xyz) {
+      lidar_pointcloud_host_.push_back(
+          Vector3f(iter_xyz[0], iter_xyz[1], iter_xyz[2]));
+    }
+    lidar_pointcloud_device_.copyFromAsync(lidar_pointcloud_host_,
+                                          *cuda_stream_);
+
+    depthImageFromPointcloudKernel<<<num_thread_blocks, num_threads_per_block,
+                                     0, *cuda_stream_>>>(
+        reinterpret_cast<const char*>(lidar_pointcloud_device_.data()), lidar,
+        static_cast<int>(sizeof(Vector3f)), num_points,
+        depth_image_ptr->dataPtr());
+  }
   checkCudaErrors(cudaStreamSynchronize(*cuda_stream_));
   checkCudaErrors(cudaPeekAtLastError());
 }

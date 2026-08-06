@@ -97,6 +97,9 @@ private:
   // Buffers
   host_vector<Vector3f> lidar_pointcloud_host_;
   device_vector<Vector3f> lidar_pointcloud_device_;
+  // Raw PointCloud2 message bytes, uploaded verbatim so the conversion kernel
+  // can read x/y/z using the message's own point stride.
+  device_vector<char> lidar_pointcloud_raw_device_;
   device_vector<PclPointXYZI> pcl_pointcloud_device_;
 };
 

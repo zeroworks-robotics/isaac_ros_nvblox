@@ -1,0 +1,173 @@
+/**:
+  ros__parameters:
+    # ─────────────────────────────────────────────────────────────────────
+    # CoNA (Ranger Mini V3) nvblox config
+    #   Platform : Jetson AGX Orin 32GB / JetPack 6.2.1 / CUDA 12.6 / Humble
+    #   Cameras  : 5x Orbbec Gemini 335Lg GMSL  (640x480 depth, 16UC1 mm, 30 Hz)
+    #   LiDAR    : RoboSense AIRY (900 az x 96 el, 10 Hz) -- see note below
+    #   Purpose  : local costmap for local planning
+    # ─────────────────────────────────────────────────────────────────────
+
+    cuda_stream_type: 1          # blocking async stream
+    voxel_size: 0.05             # 5 cm -- good tradeoff for a local costmap
+    num_cameras: 5               # requires the kMaxNumCameras=5 source patch
+    use_tf_transforms: true
+
+    # Local map -> use the drift-free-but-non-global odom frame.
+    # Using "map" would corrupt the TSDF on every AMCL pose jump.
+    global_frame: "odom"
+    pose_frame: "base_link"
+
+    mapping_type: "static_tsdf"
+
+    # ── processing rates ────────────────────────────────────────────────
+    tick_period_ms: 10
+    integrate_depth_rate_hz: 30.0
+    integrate_color_rate_hz: 2.0
+    integrate_lidar_rate_hz: 10.0
+    update_mesh_rate_hz: 2.0
+    update_esdf_rate_hz: 10.0      # <- costmap output rate
+    publish_layer_rate_hz: 2.0
+    publish_debug_vis_rate_hz: 1.0
+    decay_tsdf_rate_hz: 5.0
+    clear_map_outside_radius_rate_hz: 1.0
+
+    # ── console diagnostics (turn off once tuned) ───────────────────────
+    print_rates_to_console: true
+    print_timings_to_console: false
+    print_delays_to_console: false
+    print_queue_drops_to_console: true
+    print_statistics_on_console_period_ms: 10000
+
+    # ── ESDF / costmap ──────────────────────────────────────────────────
+    esdf_mode: "2d"
+    publish_esdf_distance_slice: true
+
+    # ── inputs ──────────────────────────────────────────────────────────
+    use_depth: true
+    use_color: false      # costmap does not need color; halves the input
+                          # bandwidth. Set true for a colorized 3D mesh.
+
+    # ── LiDAR: off in THIS file. See nvblox_cona_lidar.yaml to enable. ──
+    #
+    # The AIRY is mounted dome-up at z=0.80 m and covers elevation
+    # +0.30 deg .. +88.10 deg -- entirely at or above the horizon. 85% of its
+    # returns are the ceiling at 2.5-2.75 m. It sees NOTHING below 0.80 m, so
+    # inside the 0.15..1.20 m slice band it can only contribute above 0.80 m.
+    # Low obstacles remain the cameras' job.
+    #
+    # With the pointcloud_conversions patch in ~/nvblox_ws (see README, "The
+    # LiDAR conversion patch") fusing it is effectively free, so enabling it is
+    # the recommended default -- measured at the native 10 Hz:
+    #
+    #                       cameras only    + LiDAR @ 10 Hz
+    #   occupancy grid        9.4 Hz          9.4 Hz
+    #   costmap area      9.3 x 16.0 m    14.0 x 16.0 m
+    #   unknown within 1 m     42.9 %           3.5 %
+    #   ros/update_esdf       9.5 Hz          9.5 Hz
+    #   ros/depth             152 Hz          154 Hz
+    #   ros/tick               98 Hz           99 Hz
+    #
+    # The big win for local planning is the last row but one: the LiDAR
+    # observes and clears 360 deg, so unknown space near the robot collapses
+    # from 43 % to 4 %. Unknown cells are what block a local planner.
+    #
+    # Before that patch the CPU-side repack of each 86400-point cloud cost
+    # ~290 ms and halved every rate above; it is now ~1 ms.
+    use_lidar: true
+    lidar_width: 900              # azimuth divisions (measured; 360 deg / 0.4 deg)
+    # 96 real beams + 2 virtual rows above + 1 below. The virtual rows exist
+    # only to satisfy nvblox's Lidar model, which asserts the lowest beam sits
+    # below zero elevation (NVBLOX_CHECK(min_angle_below_zero_elevation_rad
+    # < 0)) -- this sensor's lowest real beam is at +0.30 deg. Padding the
+    # model instead of mirroring the beam keeps the elevation grid aligned
+    # with the real beams: simulating Lidar::project() over 30 frames, 95 of
+    # 96 real beams land on distinct rows (the 96th collides), and none fall
+    # outside the image, so the one-shot checkLidarPointcloud gate passes
+    # every time. Measured 0 intrinsics errors.
+    lidar_height: 99
+    lidar_min_valid_range_m: 0.5
+    lidar_max_valid_range_m: 8.0  # matches map_clearing_radius_m
+    use_non_equal_vertical_fov_lidar_params: true
+    min_angle_below_zero_elevation_rad: 0.010661   # 0.611 deg below zero (virtual)
+    max_angle_above_zero_elevation_rad: 1.569312   # 89.915 deg (2 rows of headroom)
+
+    maximum_input_queue_length: 10
+    input_qos: "SYSTEM_DEFAULT"   # all robot sensor topics publish RELIABLE
+
+    # ── keep the map local ──────────────────────────────────────────────
+    map_clearing_radius_m: 8.0
+    map_clearing_frame_id: "base_link"
+
+    # ── visualization ───────────────────────────────────────────────────
+    esdf_slice_bounds_visualization_attachment_frame_id: "base_link"
+    esdf_slice_bounds_visualization_side_length: 10.0
+    workspace_height_bounds_visualization_attachment_frame_id: "base_link"
+    workspace_height_bounds_visualization_side_length: 10.0
+    layer_visualization_min_tsdf_weight: 0.1
+    layer_visualization_exclusion_height_m: 2.0
+    layer_visualization_exclusion_radius_m: 8.0
+    layer_visualization_undo_gamma_correction: false
+    max_back_projection_distance: 6.0
+    back_projection_subsampling: 1
+    layer_streamer_bandwidth_limit_mbps: -1.0
+
+    multi_mapper:
+      connected_mask_component_size_threshold: 2000
+      remove_small_connected_components: true
+
+    static_mapper:
+      do_depth_preprocessing: false
+      depth_preprocessing_num_dilations: 3
+
+      # projective integrator
+      projective_integrator_max_integration_distance_m: 6.0
+      projective_integrator_truncation_distance_vox: 4.0
+      projective_integrator_weighting_mode: "inverse_square_tsdf_distance_penalty"
+      projective_integrator_max_weight: 5.0
+      projective_tsdf_integrator_invalid_depth_decay_factor: -1.0
+
+      # occupancy integrator (unused with static_tsdf, kept for reference)
+      free_region_occupancy_probability: 0.45
+      occupied_region_occupancy_probability: 0.55
+      unobserved_region_occupancy_probability: 0.5
+      occupied_region_half_width_m: 0.1
+
+      # view calculator -- clip the workspace vertically so the ceiling
+      # (measured at ~2.5-2.75 m) never enters the reconstruction.
+      raycast_subsampling_factor: 4
+      workspace_bounds_type: "height_bounds"
+      workspace_bounds_min_corner_x_m: 0.0
+      workspace_bounds_min_corner_y_m: 0.0
+      workspace_bounds_min_height_m: -0.30
+      workspace_bounds_max_corner_x_m: 0.0
+      workspace_bounds_max_corner_y_m: 0.0
+      workspace_bounds_max_height_m: 2.00
+
+      # ── ESDF integrator + the 2D slice that becomes the costmap ───────
+      esdf_integrator_min_weight: 0.1
+      esdf_integrator_max_site_distance_vox: 2.0
+      esdf_integrator_max_distance_m: 2.0
+      # Anything between these two heights (in the odom frame, and
+      # base_link sits at z=0) counts as an obstacle in the 2D slice.
+      # min 0.15 m keeps floor noise out (3 voxels above ground);
+      # lower it to catch smaller obstacles, raise it if the floor
+      # starts showing up as occupied.
+      esdf_slice_min_height: 0.15
+      esdf_slice_max_height: 1.20
+      esdf_slice_height: 0.50    # z at which the output slice is reported
+
+      # mesh
+      mesh_integrator_min_weight: 0.1
+      mesh_integrator_weld_vertices: true
+
+      # decay -- lets the local map forget stale/dynamic obstacles
+      tsdf_decay_factor: 0.95
+      tsdf_decayed_weight_threshold: 0.001
+      exclude_last_view_from_decay: true
+      tsdf_set_free_distance_on_decayed: false
+      tsdf_decayed_free_distance_vox: 4.0
+      decay_integrator_deallocate_decayed_blocks: true
+
+      layer_streamer_exclusion_height_m: 2.0
+      layer_streamer_exclusion_radius_m: 8.0

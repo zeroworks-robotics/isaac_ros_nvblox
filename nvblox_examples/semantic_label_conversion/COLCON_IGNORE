@@ -1,0 +1,3 @@
+Skipped on the CoNA deployment branch: not needed to build nvblox_cona, and
+these packages pull dependencies the robot/build server does not install
+(visual_slam, unet/triton, detectnet, realsense). Delete this file to build it.

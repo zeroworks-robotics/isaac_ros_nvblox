@@ -16,6 +16,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
 cmake_minimum_required(VERSION 3.10)
+
+# Locate nvcc before enabling the CUDA language. On stock JetPack images
+# /usr/local/cuda/bin is not on PATH, and CMake then fails with "No
+# CMAKE_CUDA_COMPILER could be found". Looking in the usual places here means a
+# bare `colcon build` works without -DCMAKE_CUDA_COMPILER on the command line.
+# An explicit -DCMAKE_CUDA_COMPILER or $CUDACXX still wins.
+if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+  find_program(NVBLOX_NVCC_EXECUTABLE nvcc
+    HINTS ENV CUDA_HOME ENV CUDA_PATH /usr/local/cuda
+    PATH_SUFFIXES bin)
+  if(NVBLOX_NVCC_EXECUTABLE)
+    set(CMAKE_CUDA_COMPILER "${NVBLOX_NVCC_EXECUTABLE}")
+    message(STATUS "nvblox_ros found nvcc at: ${CMAKE_CUDA_COMPILER}")
+  endif()
+endif()
+
 project(nvblox_ros LANGUAGES CXX CUDA)
 
 # Default to C++17

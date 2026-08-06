@@ -24,30 +24,59 @@ echo "deb [signed-by=/usr/share/keyrings/isaac-ros.gpg] https://isaac.download.n
 sudo apt-get update && sudo apt-get install -y ros-humble-isaac-ros-nvblox
 ```
 
-That pulls ~48 packages and removes nothing. Then build this repo as an overlay:
+That pulls ~48 packages and removes nothing.
+
+### Build server / clean machine
+
+Install only what `nvblox_ros` builds against — **not** the `nvblox` debs
+themselves, which is what forces `--allow-overriding`:
+
+```bash
+sudo apt-get install -y \
+  ros-humble-isaac-ros-common \
+  ros-humble-isaac-ros-gxf \
+  ros-humble-isaac-ros-managed-nitros \
+  ros-humble-isaac-ros-nitros-image-type \
+  ros-humble-isaac-ros-nitros-camera-info-type
+```
+
+Then a bare build works — no flags, no `PATH` edits:
 
 ```bash
 mkdir -p ~/nvblox_ws/src && cd ~/nvblox_ws/src
 git clone -b zeroworks-main --recurse-submodules \
   https://github.com/zeroworks-robotics/isaac_ros_nvblox.git
-
-source /opt/ros/humble/setup.bash
-export PATH=/usr/local/cuda/bin:$PATH        # nvcc is NOT on PATH by default
 cd ~/nvblox_ws
-colcon build --symlink-install \
-  --allow-overriding nvblox_msgs nvblox_nav2 nvblox_ros nvblox_ros_common \
-                     nvblox_ros_python_utils nvblox_rviz_plugin \
-  --packages-up-to nvblox_cona \
-  --cmake-args -DCMAKE_BUILD_TYPE=Release \
-               -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc
+rosdep install --from-paths src --ignore-src -r -y
+source /opt/ros/humble/setup.bash
+colcon build
 ```
 
-Two things bite here:
+Three things make that possible, all committed here:
 
-- **`nvcc` is not on `PATH`** on the stock image; without it CMake fails with
-  "No CMAKE_CUDA_COMPILER could be found".
-- **`--allow-overriding`** is required because the apt packages provide the same
-  package names. Source the overlay *last* so it shadows them.
+- **`nvcc` off `PATH`** — `nvblox_ros/CMakeLists.txt` locates it (`CUDA_HOME`,
+  `CUDA_PATH`, `/usr/local/cuda`) before enabling the CUDA language. An explicit
+  `-DCMAKE_CUDA_COMPILER` or `$CUDACXX` still wins.
+- **Release by default** — `nvblox_ros/CMakeLists.txt` already forces
+  `CMAKE_BUILD_TYPE=Release` when it is unset, so `--cmake-args` is redundant.
+- **`COLCON_IGNORE`** in the example/test packages, which would otherwise drag in
+  visual_slam, unet/triton, detectnet and realsense. Delete the file in a package
+  to build it. What is left: `nvblox_msgs`, `nvblox_ros`, `nvblox_ros_common`,
+  `nvblox_ros_python_utils`, `nvblox_nav2`, `nvblox_rviz_plugin`, `nvblox_cona`.
+
+### On the robot
+
+The robot has `ros-humble-isaac-ros-nvblox` installed, so the same package names
+come from apt and colcon refuses to build over them. There, either uninstall the
+`nvblox` debs (the dependencies above are enough) or keep passing:
+
+```bash
+colcon build --symlink-install \
+  --allow-overriding nvblox_msgs nvblox_nav2 nvblox_ros nvblox_ros_common \
+                     nvblox_ros_python_utils nvblox_rviz_plugin
+```
+
+Source the overlay *last* so it shadows the apt packages.
 
 ## Run
 

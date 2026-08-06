@@ -14,22 +14,21 @@ Isaac ROS 4.x targets JetPack 7.x, which is why this sits on `release-3.2`.
 
 ## Build
 
-The Isaac ROS dependencies come from apt. Add the repo once:
+### 1. Add the Isaac ROS apt repo (both paths below need it)
 
 ```bash
 curl -sSL https://isaac.download.nvidia.com/isaac-ros/repos.key \
   | sudo gpg --dearmor -o /usr/share/keyrings/isaac-ros.gpg
 echo "deb [signed-by=/usr/share/keyrings/isaac-ros.gpg] https://isaac.download.nvidia.com/isaac-ros/release-3 jammy release-3.0" \
   | sudo tee /etc/apt/sources.list.d/isaac-ros.list
-sudo apt-get update && sudo apt-get install -y ros-humble-isaac-ros-nvblox
+sudo apt-get update
 ```
 
-That pulls ~48 packages and removes nothing.
+### 2. Build server / clean machine
 
-### Build server / clean machine
-
-Install only what `nvblox_ros` builds against — **not** the `nvblox` debs
-themselves, which is what forces `--allow-overriding`:
+Install only what `nvblox_ros` builds against. Do **not** install
+`ros-humble-isaac-ros-nvblox` here — it provides the same package names this
+repo builds, which is what forces `--allow-overriding`:
 
 ```bash
 sudo apt-get install -y \
@@ -47,12 +46,27 @@ mkdir -p ~/nvblox_ws/src && cd ~/nvblox_ws/src
 git clone -b zeroworks-main --recurse-submodules \
   https://github.com/zeroworks-robotics/isaac_ros_nvblox.git
 cd ~/nvblox_ws
-rosdep install --from-paths src --ignore-src -r -y
 source /opt/ros/humble/setup.bash
+rosdep install --from-paths src --ignore-src -y --skip-keys isaac_ros_test
 colcon build
 ```
 
-Three things make that possible, all committed here:
+`--recurse-submodules` is required: `nvblox_ros/nvblox_core` is a submodule and
+the build stops with a message telling you so if it is missing. On a workspace
+that was already cloned without it:
+
+```bash
+git -C src/isaac_ros_nvblox submodule update --init --recursive
+```
+
+Two rosdep notes, both verified on this setup:
+
+- `--skip-keys isaac_ros_test` is needed. It is a `test_depend` of `nvblox_ros`
+  and has no rosdep rule; without the skip, rosdep exits non-zero.
+- Run rosdep **after** the apt install above. The other `isaac_ros_*` keys have
+  no rosdep rules either; they only resolve because the packages are installed.
+
+Three things make the bare build possible, all committed here:
 
 - **`nvcc` off `PATH`** — `nvblox_ros/CMakeLists.txt` locates it (`CUDA_HOME`,
   `CUDA_PATH`, `/usr/local/cuda`) before enabling the CUDA language. An explicit
@@ -64,11 +78,17 @@ Three things make that possible, all committed here:
   to build it. What is left: `nvblox_msgs`, `nvblox_ros`, `nvblox_ros_common`,
   `nvblox_ros_python_utils`, `nvblox_nav2`, `nvblox_rviz_plugin`, `nvblox_cona`.
 
-### On the robot
+### 3. On the robot
 
-The robot has `ros-humble-isaac-ros-nvblox` installed, so the same package names
-come from apt and colcon refuses to build over them. There, either uninstall the
-`nvblox` debs (the dependencies above are enough) or keep passing:
+The robot instead has the full metapackage installed:
+
+```bash
+sudo apt-get install -y ros-humble-isaac-ros-nvblox   # ~48 packages, removes nothing
+```
+
+That provides the same package names this repo builds, so colcon refuses to
+build over them. Either uninstall the `nvblox` debs (the five dependencies
+above are enough to build) or keep passing:
 
 ```bash
 colcon build --symlink-install \

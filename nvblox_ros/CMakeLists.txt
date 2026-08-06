@@ -17,6 +17,15 @@
 
 cmake_minimum_required(VERSION 3.10)
 
+# nvblox_core is a git submodule. Without it CMake fails three files later with
+# "include could not find requested file", which does not point at the cause.
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/nvblox_core/CMakeLists.txt")
+  message(FATAL_ERROR
+    "The nvblox_core submodule is empty. Fetch it and build again:\n"
+    "    git -C ${CMAKE_CURRENT_SOURCE_DIR}/.. submodule update --init --recursive\n"
+    "Cloning this repo with --recurse-submodules avoids this.")
+endif()
+
 # Locate nvcc before enabling the CUDA language. On stock JetPack images
 # /usr/local/cuda/bin is not on PATH, and CMake then fails with "No
 # CMAKE_CUDA_COMPILER could be found". Looking in the usual places here means a

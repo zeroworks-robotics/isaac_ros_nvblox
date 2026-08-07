@@ -9,7 +9,11 @@
     # ─────────────────────────────────────────────────────────────────────
 
     cuda_stream_type: 1          # blocking async stream
-    voxel_size: 0.05             # 5 cm -- good tradeoff for a local costmap
+    # 4 cm. Measured headroom made this affordable: the node was 16% busy at
+    # 5 cm (ros/tick 235 s against ros/idle 1212 s), and the ESDF -- the single
+    # biggest cost at 42% of tick -- is what scales here. Raise back to 0.05 if
+    # ros/tick spikes start overrunning the local planner period.
+    voxel_size: 0.04
     num_cameras: 5               # requires the kMaxNumCameras=5 source patch
     use_tf_transforms: true
 
@@ -26,7 +30,7 @@
     integrate_color_rate_hz: 2.0
     integrate_lidar_rate_hz: 10.0
     update_mesh_rate_hz: 2.0
-    update_esdf_rate_hz: 10.0      # <- costmap output rate
+    update_esdf_rate_hz: 15.0      # <- costmap output rate (was 10, measured 9.5)
     publish_layer_rate_hz: 2.0
     publish_debug_vis_rate_hz: 1.0
     decay_tsdf_rate_hz: 5.0
@@ -122,6 +126,8 @@
 
       # projective integrator
       projective_integrator_max_integration_distance_m: 6.0
+      # In voxels, so this tracks voxel_size: 4 x 4 cm = 0.16 m of truncation
+      # band either side of a surface (it was 0.20 m at 5 cm voxels).
       projective_integrator_truncation_distance_vox: 4.0
       projective_integrator_weighting_mode: "inverse_square_tsdf_distance_penalty"
       projective_integrator_max_weight: 5.0
@@ -150,7 +156,7 @@
       esdf_integrator_max_distance_m: 2.0
       # Anything between these two heights (in the odom frame, and
       # base_link sits at z=0) counts as an obstacle in the 2D slice.
-      # min 0.15 m keeps floor noise out (3 voxels above ground);
+      # min 0.15 m keeps floor noise out (~3.75 voxels above ground at 4 cm);
       # lower it to catch smaller obstacles, raise it if the floor
       # starts showing up as occupied.
       esdf_slice_min_height: 0.15

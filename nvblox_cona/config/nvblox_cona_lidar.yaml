@@ -15,7 +15,7 @@
 
     # Local map -> use the drift-free-but-non-global odom frame.
     # Using "map" would corrupt the TSDF on every AMCL pose jump.
-    global_frame: "odom"
+    global_frame: "map"
     pose_frame: "base_link"
 
     mapping_type: "static_tsdf"

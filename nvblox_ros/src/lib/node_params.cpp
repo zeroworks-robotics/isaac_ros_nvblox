@@ -111,6 +111,8 @@ void initializeNvbloxNodeParams(
 
   initStringParam(node, &params->pose_frame, parameter_tree);
   initStringParam(node, &params->map_clearing_frame_id, parameter_tree);
+  initStringParam(node, &params->esdf_slice_anchor_frame_id, parameter_tree);
+  initParam<float>(node, &params->esdf_slice_anchor_reset_tolerance_m, parameter_tree);
   initStringParam(node, &params->after_shutdown_map_save_path, parameter_tree);
   initStringParam(
     node, &params->esdf_slice_bounds_visualization_attachment_frame_id,

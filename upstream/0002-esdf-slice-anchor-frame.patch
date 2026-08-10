@@ -1,0 +1,189 @@
+diff --git a/nvblox_ros/include/nvblox_ros/node_params.hpp b/nvblox_ros/include/nvblox_ros/node_params.hpp
+index 6047f60..2cdadf2 100644
+--- a/nvblox_ros/include/nvblox_ros/node_params.hpp
++++ b/nvblox_ros/include/nvblox_ros/node_params.hpp
+@@ -98,6 +98,21 @@ constexpr Param<float>::Description kMapClearingRadiusMParamDesc{
+ constexpr StringParam::Description kMapClearingFrameIdParamDesc{
+   "map_clearing_frame_id", "base_link", "The name of the TF frame around which we clear the map."};
+ 
++constexpr StringParam::Description kEsdfSliceAnchorFrameIdParamDesc{
++  "esdf_slice_anchor_frame_id", "",
++  "If non-empty, esdf_slice_min_height / esdf_slice_max_height / esdf_slice_height are taken "
++  "relative to this TF frame instead of the global frame: its z is added to all three before "
++  "every ESDF update. Empty (the default) keeps the absolute-height behaviour. Set it to the "
++  "robot body frame whenever the robot does not stay at a constant height in the global frame "
++  "-- on a ramp, or with any localizer that estimates z -- because an absolute slice then "
++  "drifts out of the band that matters and the costmap either empties out or fills with floor."};
++
++constexpr Param<float>::Description kEsdfSliceAnchorResetToleranceMParamDesc{
++  "esdf_slice_anchor_reset_tolerance_m", 0.02F,
++  "How far the anchor frame may move vertically before the ESDF is fully recomputed. The ESDF "
++  "is otherwise only updated where the TSDF changed, so blocks left untouched keep values "
++  "computed against the OLD slice bounds. Ignored when esdf_slice_anchor_frame_id is empty."};
++
+ constexpr StringParam::Description kAfterShutdownMapSavePathParamDesc{
+   "after_shutdown_map_save_path", "", "The path used to save the map after shutdown."};
+ 
+@@ -319,6 +334,8 @@ public:
+   Param<CudaStreamType> cuda_stream_type{kCudaStreamTypeParamDesc};
+   StringParam pose_frame{kPoseFrameParamDesc};
+   StringParam map_clearing_frame_id{kMapClearingFrameIdParamDesc};
++  StringParam esdf_slice_anchor_frame_id{kEsdfSliceAnchorFrameIdParamDesc};
++  Param<float> esdf_slice_anchor_reset_tolerance_m{kEsdfSliceAnchorResetToleranceMParamDesc};
+   StringParam after_shutdown_map_save_path{kAfterShutdownMapSavePathParamDesc};
+   StringParam esdf_slice_bounds_visualization_attachment_frame_id{
+     kEsdfSliceBoundsVisualizationAttachmentFrameIdParamDesc};
+diff --git a/nvblox_ros/include/nvblox_ros/nvblox_node.hpp b/nvblox_ros/include/nvblox_ros/nvblox_node.hpp
+index 163baaf..76b5e31 100644
+--- a/nvblox_ros/include/nvblox_ros/nvblox_node.hpp
++++ b/nvblox_ros/include/nvblox_ros/nvblox_node.hpp
+@@ -190,6 +190,10 @@ protected:
+   virtual void processServiceRequestTaskQueue();
+   virtual void processEsdf();
+ 
++  // Shift the ESDF slice so that it tracks the height of the anchor frame. No-op unless
++  // esdf_slice_anchor_frame_id is set. Call immediately before processEsdf().
++  void anchorEsdfSliceToFrame();
++
+   // Return true if the time between the two passed timestamps is sufficient to trigger an action
+   // under the requested rate.
+   bool shouldProcess(
+@@ -450,6 +454,18 @@ protected:
+   rclcpp::Time decay_dynamic_occupancy_last_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+   rclcpp::Time clear_map_outside_radius_last_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+ 
++  /// Slice bounds as configured, i.e. relative to esdf_slice_anchor_frame_id rather than to
++  /// the global frame. Captured once, because the values on the integrator get overwritten
++  /// with anchored ones and would otherwise accumulate the anchor height on every update.
++  float esdf_slice_min_height_unanchored_ = 0.F;
++  float esdf_slice_max_height_unanchored_ = 0.F;
++  float esdf_slice_height_unanchored_ = 0.F;
++  /// Anchor height the currently cached ESDF was computed against. NaN until first anchored.
++  float esdf_slice_anchor_z_ = std::numeric_limits<float>::quiet_NaN();
++  /// MultiMapper keeps its params private, so mirror the one flag the anchored full-layer
++  /// ESDF pass has to agree with.
++  bool use_ground_plane_estimation_ = false;
++
+   /// The time stamp of the last frame contributing to the reconstruction.
+   rclcpp::Time newest_integrated_depth_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+ 
+diff --git a/nvblox_ros/src/lib/node_params.cpp b/nvblox_ros/src/lib/node_params.cpp
+index 6e26ca1..9ce953c 100644
+--- a/nvblox_ros/src/lib/node_params.cpp
++++ b/nvblox_ros/src/lib/node_params.cpp
+@@ -111,6 +111,8 @@ void initializeNvbloxNodeParams(
+ 
+   initStringParam(node, &params->pose_frame, parameter_tree);
+   initStringParam(node, &params->map_clearing_frame_id, parameter_tree);
++  initStringParam(node, &params->esdf_slice_anchor_frame_id, parameter_tree);
++  initParam<float>(node, &params->esdf_slice_anchor_reset_tolerance_m, parameter_tree);
+   initStringParam(node, &params->after_shutdown_map_save_path, parameter_tree);
+   initStringParam(
+     node, &params->esdf_slice_bounds_visualization_attachment_frame_id,
+diff --git a/nvblox_ros/src/lib/nvblox_node.cpp b/nvblox_ros/src/lib/nvblox_node.cpp
+index 2ecd218..49d44be 100644
+--- a/nvblox_ros/src/lib/nvblox_node.cpp
++++ b/nvblox_ros/src/lib/nvblox_node.cpp
+@@ -23,6 +23,7 @@
+ #include <nvblox/utils/delays.h>
+ #include <nvblox/utils/rates.h>
+ 
++#include <cmath>
+ #include <limits>
+ #include <memory>
+ #include <mutex>
+@@ -208,6 +209,24 @@ void NvbloxNode::initializeMultiMapper()
+   //              and these handles wouldn't be needed.
+   static_mapper_ = multi_mapper_.get()->background_mapper();
+   dynamic_mapper_ = multi_mapper_.get()->foreground_mapper();
++
++  // Remember the slice bounds as configured. Once anchoring starts, the values held by the
++  // integrator are the anchored ones, so re-reading them there would add the anchor height
++  // a second time on every update.
++  if (!params_.esdf_slice_anchor_frame_id.get().empty()) {
++    use_ground_plane_estimation_ = multi_mapper_params.use_ground_plane_estimation;
++    const auto & esdf_integrator = static_mapper_->esdf_integrator();
++    esdf_slice_min_height_unanchored_ = esdf_integrator.esdf_slice_min_height();
++    esdf_slice_max_height_unanchored_ = esdf_integrator.esdf_slice_max_height();
++    esdf_slice_height_unanchored_ = esdf_integrator.esdf_slice_height();
++    RCLCPP_INFO_STREAM(
++      get_logger(),
++      "ESDF slice anchored to frame \"" << params_.esdf_slice_anchor_frame_id.get()
++                                        << "\": heights ["
++                                        << esdf_slice_min_height_unanchored_ << ", "
++                                        << esdf_slice_max_height_unanchored_
++                                        << "] are relative to it, not to the global frame.");
++  }
+ }
+ 
+ void NvbloxNode::subscribeToTopics()
+@@ -626,6 +645,7 @@ void NvbloxNode::tick()
+   if (const rclcpp::Time now = this->get_clock()->now();
+     shouldProcess(now, update_esdf_last_time_, params_.update_esdf_rate_hz))
+   {
++    anchorEsdfSliceToFrame();
+     processEsdf();
+     update_esdf_last_time_ = now;
+   }
+@@ -764,6 +784,61 @@ void NvbloxNode::processServiceRequestTaskQueue()
+   }
+ }
+ 
++void NvbloxNode::anchorEsdfSliceToFrame()
++{
++  const std::string & anchor_frame = params_.esdf_slice_anchor_frame_id;
++  if (anchor_frame.empty()) {
++    return;
++  }
++  timing::Timer timer("ros/esdf/anchor_slice");
++
++  Transform T_L_A;  // A = anchor frame
++  if (!transformer_.lookupTransformToGlobalFrame(anchor_frame, rclcpp::Time(0), &T_L_A)) {
++    // Keep the bounds we already have. Freezing the slice where it was is strictly better
++    // than letting it snap back to the global-frame heights, which on a ramp would put it
++    // somewhere the robot no longer is.
++    RCLCPP_INFO_STREAM_THROTTLE(
++      get_logger(), *get_clock(), kTimeBetweenDebugMessagesMs,
++      "Could not look up the ESDF slice anchor frame \"" << anchor_frame
++                                                         << "\"; keeping the previous slice.");
++    return;
++  }
++  const float anchor_z = T_L_A.translation().z();
++
++  auto & esdf_integrator = static_mapper_->esdf_integrator();
++  esdf_integrator.esdf_slice_min_height(esdf_slice_min_height_unanchored_ + anchor_z);
++  esdf_integrator.esdf_slice_max_height(esdf_slice_max_height_unanchored_ + anchor_z);
++  esdf_integrator.esdf_slice_height(esdf_slice_height_unanchored_ + anchor_z);
++
++  // updateEsdf() only revisits blocks whose TSDF changed, so blocks that happen to be quiet
++  // keep distances computed against the bounds in force when they were last touched. Moving
++  // the slice invalidates all of them at once, and the staleness does not announce itself --
++  // it looks like an ordinary costmap. Recompute the whole layer once the drift since the
++  // last full pass is large enough to matter.
++  const bool never_anchored = std::isnan(esdf_slice_anchor_z_);
++  if (never_anchored ||
++    std::abs(anchor_z - esdf_slice_anchor_z_) > params_.esdf_slice_anchor_reset_tolerance_m)
++  {
++    // Mapper::updateEsdf() and Mapper::updateEsdfSlice() are the 3D and 2D entry points,
++    // not a general call and a variant of it: each latches esdf_mode_ and then CHECK-fails
++    // if the other one is used afterwards ("we limit computation of the ESDF to 2d *or*
++    // 3d"). MultiMapper::updateEsdf() picks between them but hardcodes UpdateFullLayer::kNo,
++    // so a full pass has to be requested here, on the mapper whose slice actually moved.
++    if (params_.esdf_mode == EsdfMode::k3D) {
++      static_mapper_->updateEsdf(UpdateFullLayer::kYes);
++    } else {
++      // std::nullopt for the ground plane matches MultiMapper as long as
++      // use_ground_plane_estimation is off; with it on, this one full pass would drop the
++      // plane, so leave the slice stale instead and let the next incremental pass carry it.
++      if (use_ground_plane_estimation_) {
++        return;
++      }
++      static_mapper_->updateEsdfSlice(UpdateFullLayer::kYes);
++    }
++    esdf_slice_anchor_z_ = anchor_z;
++  }
++}
++
+ void NvbloxNode::processEsdf()
+ {
+   const rclcpp::Time timestamp = get_clock()->now();

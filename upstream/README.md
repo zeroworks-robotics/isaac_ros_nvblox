@@ -6,7 +6,9 @@ Drafts only. **Nothing has been submitted upstream.**
 |---|---|
 | `ISSUE-1-lidar-pointcloud-conversion-cpu-bound.md` | Perf bug: per-point CPU copy in `PointcloudConverter`, 290 ms -> 0.98 ms. The substantive one. |
 | `ISSUE-2-max-num-cameras-hardcoded-to-4.md` | Enhancement: `kMaxNumCameras = 4` blocks 5-camera rigs. |
+| `ISSUE-3-esdf-slice-heights-are-not-robot-relative.md` | Enhancement: the 2D slice sits at a fixed height in the global frame, so the costmap breaks on ramps and under any localizer that estimates z. NVIDIA has already answered this one "not supported right now" on the forum. |
 | `0001-lidar-pointcloud-conversion-strided-read.patch` | The fix for issue 1, verified on the robot. Same content as the branch below. |
+| `0002-esdf-slice-anchor-frame.patch` | The fix for issue 3. Adds an optional `esdf_slice_anchor_frame_id`; empty (the default) keeps current behaviour. |
 
 The fix is also pushed as a branch, which is what issue 1 links to:
 

@@ -190,6 +190,10 @@ protected:
   virtual void processServiceRequestTaskQueue();
   virtual void processEsdf();
 
+  // Shift the ESDF slice so that it tracks the height of the anchor frame. No-op unless
+  // esdf_slice_anchor_frame_id is set. Call immediately before processEsdf().
+  void anchorEsdfSliceToFrame();
+
   // Return true if the time between the two passed timestamps is sufficient to trigger an action
   // under the requested rate.
   bool shouldProcess(
@@ -449,6 +453,18 @@ protected:
   rclcpp::Time decay_tsdf_last_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
   rclcpp::Time decay_dynamic_occupancy_last_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
   rclcpp::Time clear_map_outside_radius_last_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+
+  /// Slice bounds as configured, i.e. relative to esdf_slice_anchor_frame_id rather than to
+  /// the global frame. Captured once, because the values on the integrator get overwritten
+  /// with anchored ones and would otherwise accumulate the anchor height on every update.
+  float esdf_slice_min_height_unanchored_ = 0.F;
+  float esdf_slice_max_height_unanchored_ = 0.F;
+  float esdf_slice_height_unanchored_ = 0.F;
+  /// Anchor height the currently cached ESDF was computed against. NaN until first anchored.
+  float esdf_slice_anchor_z_ = std::numeric_limits<float>::quiet_NaN();
+  /// MultiMapper keeps its params private, so mirror the one flag the anchored full-layer
+  /// ESDF pass has to agree with.
+  bool use_ground_plane_estimation_ = false;
 
   /// The time stamp of the last frame contributing to the reconstruction.
   rclcpp::Time newest_integrated_depth_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);

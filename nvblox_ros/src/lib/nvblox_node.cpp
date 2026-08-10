@@ -23,6 +23,7 @@
 #include <nvblox/utils/delays.h>
 #include <nvblox/utils/rates.h>
 
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -208,6 +209,24 @@ void NvbloxNode::initializeMultiMapper()
   //              and these handles wouldn't be needed.
   static_mapper_ = multi_mapper_.get()->background_mapper();
   dynamic_mapper_ = multi_mapper_.get()->foreground_mapper();
+
+  // Remember the slice bounds as configured. Once anchoring starts, the values held by the
+  // integrator are the anchored ones, so re-reading them there would add the anchor height
+  // a second time on every update.
+  if (!params_.esdf_slice_anchor_frame_id.get().empty()) {
+    use_ground_plane_estimation_ = multi_mapper_params.use_ground_plane_estimation;
+    const auto & esdf_integrator = static_mapper_->esdf_integrator();
+    esdf_slice_min_height_unanchored_ = esdf_integrator.esdf_slice_min_height();
+    esdf_slice_max_height_unanchored_ = esdf_integrator.esdf_slice_max_height();
+    esdf_slice_height_unanchored_ = esdf_integrator.esdf_slice_height();
+    RCLCPP_INFO_STREAM(
+      get_logger(),
+      "ESDF slice anchored to frame \"" << params_.esdf_slice_anchor_frame_id.get()
+                                        << "\": heights ["
+                                        << esdf_slice_min_height_unanchored_ << ", "
+                                        << esdf_slice_max_height_unanchored_
+                                        << "] are relative to it, not to the global frame.");
+  }
 }
 
 void NvbloxNode::subscribeToTopics()
@@ -626,6 +645,7 @@ void NvbloxNode::tick()
   if (const rclcpp::Time now = this->get_clock()->now();
     shouldProcess(now, update_esdf_last_time_, params_.update_esdf_rate_hz))
   {
+    anchorEsdfSliceToFrame();
     processEsdf();
     update_esdf_last_time_ = now;
   }
@@ -761,6 +781,61 @@ void NvbloxNode::processServiceRequestTaskQueue()
     publishLayers();
     publish_layers_requested_ = false;
     publish_layer_last_time_ = this->get_clock()->now();
+  }
+}
+
+void NvbloxNode::anchorEsdfSliceToFrame()
+{
+  const std::string & anchor_frame = params_.esdf_slice_anchor_frame_id;
+  if (anchor_frame.empty()) {
+    return;
+  }
+  timing::Timer timer("ros/esdf/anchor_slice");
+
+  Transform T_L_A;  // A = anchor frame
+  if (!transformer_.lookupTransformToGlobalFrame(anchor_frame, rclcpp::Time(0), &T_L_A)) {
+    // Keep the bounds we already have. Freezing the slice where it was is strictly better
+    // than letting it snap back to the global-frame heights, which on a ramp would put it
+    // somewhere the robot no longer is.
+    RCLCPP_INFO_STREAM_THROTTLE(
+      get_logger(), *get_clock(), kTimeBetweenDebugMessagesMs,
+      "Could not look up the ESDF slice anchor frame \"" << anchor_frame
+                                                         << "\"; keeping the previous slice.");
+    return;
+  }
+  const float anchor_z = T_L_A.translation().z();
+
+  auto & esdf_integrator = static_mapper_->esdf_integrator();
+  esdf_integrator.esdf_slice_min_height(esdf_slice_min_height_unanchored_ + anchor_z);
+  esdf_integrator.esdf_slice_max_height(esdf_slice_max_height_unanchored_ + anchor_z);
+  esdf_integrator.esdf_slice_height(esdf_slice_height_unanchored_ + anchor_z);
+
+  // updateEsdf() only revisits blocks whose TSDF changed, so blocks that happen to be quiet
+  // keep distances computed against the bounds in force when they were last touched. Moving
+  // the slice invalidates all of them at once, and the staleness does not announce itself --
+  // it looks like an ordinary costmap. Recompute the whole layer once the drift since the
+  // last full pass is large enough to matter.
+  const bool never_anchored = std::isnan(esdf_slice_anchor_z_);
+  if (never_anchored ||
+    std::abs(anchor_z - esdf_slice_anchor_z_) > params_.esdf_slice_anchor_reset_tolerance_m)
+  {
+    // Mapper::updateEsdf() and Mapper::updateEsdfSlice() are the 3D and 2D entry points,
+    // not a general call and a variant of it: each latches esdf_mode_ and then CHECK-fails
+    // if the other one is used afterwards ("we limit computation of the ESDF to 2d *or*
+    // 3d"). MultiMapper::updateEsdf() picks between them but hardcodes UpdateFullLayer::kNo,
+    // so a full pass has to be requested here, on the mapper whose slice actually moved.
+    if (params_.esdf_mode == EsdfMode::k3D) {
+      static_mapper_->updateEsdf(UpdateFullLayer::kYes);
+    } else {
+      // std::nullopt for the ground plane matches MultiMapper as long as
+      // use_ground_plane_estimation is off; with it on, this one full pass would drop the
+      // plane, so leave the slice stale instead and let the next incremental pass carry it.
+      if (use_ground_plane_estimation_) {
+        return;
+      }
+      static_mapper_->updateEsdfSlice(UpdateFullLayer::kYes);
+    }
+    esdf_slice_anchor_z_ = anchor_z;
   }
 }
 

@@ -98,6 +98,21 @@ constexpr Param<float>::Description kMapClearingRadiusMParamDesc{
 constexpr StringParam::Description kMapClearingFrameIdParamDesc{
   "map_clearing_frame_id", "base_link", "The name of the TF frame around which we clear the map."};
 
+constexpr StringParam::Description kEsdfSliceAnchorFrameIdParamDesc{
+  "esdf_slice_anchor_frame_id", "",
+  "If non-empty, esdf_slice_min_height / esdf_slice_max_height / esdf_slice_height are taken "
+  "relative to this TF frame instead of the global frame: its z is added to all three before "
+  "every ESDF update. Empty (the default) keeps the absolute-height behaviour. Set it to the "
+  "robot body frame whenever the robot does not stay at a constant height in the global frame "
+  "-- on a ramp, or with any localizer that estimates z -- because an absolute slice then "
+  "drifts out of the band that matters and the costmap either empties out or fills with floor."};
+
+constexpr Param<float>::Description kEsdfSliceAnchorResetToleranceMParamDesc{
+  "esdf_slice_anchor_reset_tolerance_m", 0.02F,
+  "How far the anchor frame may move vertically before the ESDF is fully recomputed. The ESDF "
+  "is otherwise only updated where the TSDF changed, so blocks left untouched keep values "
+  "computed against the OLD slice bounds. Ignored when esdf_slice_anchor_frame_id is empty."};
+
 constexpr StringParam::Description kAfterShutdownMapSavePathParamDesc{
   "after_shutdown_map_save_path", "", "The path used to save the map after shutdown."};
 
@@ -319,6 +334,8 @@ public:
   Param<CudaStreamType> cuda_stream_type{kCudaStreamTypeParamDesc};
   StringParam pose_frame{kPoseFrameParamDesc};
   StringParam map_clearing_frame_id{kMapClearingFrameIdParamDesc};
+  StringParam esdf_slice_anchor_frame_id{kEsdfSliceAnchorFrameIdParamDesc};
+  Param<float> esdf_slice_anchor_reset_tolerance_m{kEsdfSliceAnchorResetToleranceMParamDesc};
   StringParam after_shutdown_map_save_path{kAfterShutdownMapSavePathParamDesc};
   StringParam esdf_slice_bounds_visualization_attachment_frame_id{
     kEsdfSliceBoundsVisualizationAttachmentFrameIdParamDesc};

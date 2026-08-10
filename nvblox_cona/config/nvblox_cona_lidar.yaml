@@ -26,14 +26,14 @@
 
     # ── processing rates ────────────────────────────────────────────────
     tick_period_ms: 10
-    integrate_depth_rate_hz: 30.0
+    integrate_depth_rate_hz: 10.0
     integrate_color_rate_hz: 2.0
     integrate_lidar_rate_hz: 10.0
     update_mesh_rate_hz: 2.0
     update_esdf_rate_hz: 15.0      # <- costmap output rate (was 10, measured 9.5)
     publish_layer_rate_hz: 2.0
     publish_debug_vis_rate_hz: 1.0
-    decay_tsdf_rate_hz: 5.0
+    decay_tsdf_rate_hz: 10.0
     clear_map_outside_radius_rate_hz: 1.0
 
     # ── console diagnostics (turn off once tuned) ───────────────────────
@@ -103,6 +103,12 @@
     map_clearing_radius_m: 8.0
     map_clearing_frame_id: "base_link"
 
+    # Slice heights below are relative to THIS frame, not to the global frame. Needed
+    # because the localizer estimates z: map->base_link measured -0.1621 m on flat
+    # ground, which pushed a configured 0.05 m floor to 0.212 m above the real one and
+    # hid every low obstacle. Also what makes ramps work at all.
+    esdf_slice_anchor_frame_id: "base_link"
+
     # ── visualization ───────────────────────────────────────────────────
     esdf_slice_bounds_visualization_attachment_frame_id: "base_link"
     esdf_slice_bounds_visualization_side_length: 10.0
@@ -159,7 +165,7 @@
       # min 0.15 m keeps floor noise out (~3.75 voxels above ground at 4 cm);
       # lower it to catch smaller obstacles, raise it if the floor
       # starts showing up as occupied.
-      esdf_slice_min_height: 0.15
+      esdf_slice_min_height: 0.12
       esdf_slice_max_height: 1.20
       esdf_slice_height: 0.50    # z at which the output slice is reported
 
@@ -169,9 +175,10 @@
 
       # decay -- lets the local map forget stale/dynamic obstacles
       tsdf_decay_factor: 0.85
-      tsdf_decayed_weight_threshold: 0.15
+      tsdf_decayed_weight_threshold: 0.1
       exclude_last_view_from_decay: false
       tsdf_set_free_distance_on_decayed: true
+      tsdf_decayed_free_distance_vox: 4.0
       decay_integrator_deallocate_decayed_blocks: false
 
       layer_streamer_exclusion_height_m: 2.0
